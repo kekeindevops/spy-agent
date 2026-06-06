@@ -1,0 +1,18 @@
+[Unit]
+Description=SPY Strat Trading Agent
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/spy_agent
+Environment=PUBLIC_COM_SECRET=CHANGE_ME
+Environment=PUBLIC_COM_ACCOUNT_ID=5OF20156
+ExecStart=/usr/local/bin/gunicorn --bind 0.0.0.0:5000 --workers 1 --timeout 60 main:app
+Restart=always
+RestartSec=5
+StandardOutput=append:/var/log/spy_agent.log
+StandardError=append:/var/log/spy_agent.log
+
+[Install]
+WantedBy=multi-user.target
