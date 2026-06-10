@@ -8,7 +8,7 @@ User=root
 WorkingDirectory=/opt/spy_agent
 Environment=PUBLIC_COM_SECRET=CHANGE_ME
 Environment=PUBLIC_COM_ACCOUNT_ID=5OF20156
-ExecStart=/usr/local/bin/gunicorn --bind 0.0.0.0:5000 --workers 1 --timeout 60 main:app
+ExecStart=/opt/spy_agent/venv/bin/gunicorn --bind 0.0.0.0:80 --workers 1 --timeout 10 --keep-alive 2 --worker-class gthread --threads 4 main:app
 Restart=always
 RestartSec=5
 StandardOutput=append:/var/log/spy_agent.log

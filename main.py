@@ -23,6 +23,8 @@ import asyncio
 import logging
 import os
 import sys
+import threading
+import time
 from datetime import datetime, date
 from decimal import Decimal
 
@@ -77,6 +79,7 @@ def webhook():
     # Parse the signal payload
     signal = str(data.get("signal", "")).upper().strip()      # "CALL" or "PUT"
     bar_type = str(data.get("bar_type", "")).strip()          # "3", "2u", "2d", "1"
+    symbol = str(data.get("symbol", config.SYMBOL)).upper().strip()
     try:
         close_price = float(data.get("close", 0))
         vwap_price = float(data.get("vwap", 0))
@@ -87,25 +90,19 @@ def webhook():
     if signal not in ("CALL", "PUT"):
         return jsonify({"status": "ignored", "reason": f"unknown signal: {signal}"}), 200
 
+    if symbol not in config.TRADEABLE_SYMBOLS:
+        log.info("Symbol %s not in tradeable list — skipping", symbol)
+        return jsonify({"status": "ignored", "reason": f"symbol {symbol} not tradeable"}), 200
+
     if bar_type not in config.VALID_BAR_TYPES:
         log.info("Bar type %s not in allowed list %s — skipping", bar_type, config.VALID_BAR_TYPES)
         return jsonify({"status": "ignored", "reason": f"bar type {bar_type} not tradeable"}), 200
 
-    # VWAP bias filter
-    if close_price > 0 and vwap_price > 0:
-        above_vwap = close_price > vwap_price
-        if signal == "CALL" and not above_vwap:
-            log.info("CALL signal rejected — price %.2f is BELOW VWAP %.2f", close_price, vwap_price)
-            return jsonify({"status": "ignored", "reason": "CALL but price below VWAP"}), 200
-        if signal == "PUT" and above_vwap:
-            log.info("PUT signal rejected — price %.2f is ABOVE VWAP %.2f", close_price, vwap_price)
-            return jsonify({"status": "ignored", "reason": "PUT but price above VWAP"}), 200
+    log.info("Signal received: %s %s | bar_type=%s | close=%.2f | vwap=%.2f",
+             signal, symbol, bar_type, close_price, vwap_price)
 
-    log.info("Valid signal: %s | bar_type=%s | close=%.2f | vwap=%.2f",
-             signal, bar_type, close_price, vwap_price)
-
-    # Run the async trade in the event loop
-    result = asyncio.run(trader.process_signal(signal, close_price))
+    # Run the async trade in the event loop — confluence checks happen inside process_signal
+    result = asyncio.run(trader.process_signal(symbol, signal, close_price, vwap_price))
     return jsonify(result), 200
 
 
@@ -127,11 +124,72 @@ def position():
     return jsonify(result)
 
 
+@app.route("/update", methods=["POST"])
+def update_vwap():
+    """
+    Receive live VWAP updates from TradingView every candle close.
+    Only updates stored VWAP — does NOT trigger a new trade.
+    TradingView alert message: {"vwap":"{{plot_1}}","close":"{{close}}","time":"{{time}}"}
+    """
+    data = request.get_json(force=True, silent=True)
+    if not data:
+        return jsonify({"status": "ignored", "reason": "empty payload"}), 200
+
+    try:
+        vwap = float(data.get("vwap", 0))
+        symbol = str(data.get("symbol", "SPY")).upper().strip()
+        if vwap > 0:
+            trader.live_vwap[symbol] = vwap
+            log.info("VWAP updated: %s = %.2f", symbol, vwap)
+            return jsonify({"status": "ok", "symbol": symbol, "vwap": vwap}), 200
+    except (ValueError, TypeError):
+        pass
+
+    return jsonify({"status": "ignored", "reason": "bad vwap value"}), 200
+
+
+@app.route("/pause", methods=["POST"])
+def pause_trading():
+    """Pause trading — called by news agent when market-moving event detected."""
+    data = request.get_json(force=True, silent=True) or {}
+    reason = data.get("reason", "news agent pause")
+    trader.paused = True
+    trader.pause_reason = reason
+    log.warning("Trading PAUSED: %s", reason)
+    return jsonify({"status": "paused", "reason": reason}), 200
+
+
+@app.route("/resume", methods=["POST"])
+def resume_trading():
+    """Resume trading — called by news agent after cooldown period."""
+    trader.paused = False
+    trader.pause_reason = ""
+    log.info("Trading RESUMED")
+    return jsonify({"status": "resumed"}), 200
+
+
 @app.route("/close", methods=["POST"])
 def close_position():
     """Manually close the current position."""
     result = asyncio.run(trader.close_position("manual close"))
     return jsonify(result)
+
+
+def _position_monitor():
+    """Background thread: re-evaluate open position every 2 min without waiting for a signal."""
+    time.sleep(30)  # let gunicorn fully start before first check
+    while True:
+        time.sleep(120)
+        try:
+            if trader.current_position and is_market_hours():
+                result = asyncio.run(trader.check_position())
+                log.info("Position monitor: %s", result.get("status", "unknown"))
+        except Exception as e:
+            log.error("Position monitor error: %s", e)
+
+
+_monitor_thread = threading.Thread(target=_position_monitor, daemon=True, name="position-monitor")
+_monitor_thread.start()
 
 
 if __name__ == "__main__":
