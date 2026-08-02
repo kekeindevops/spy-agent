@@ -1,0 +1,192 @@
+//@version=6
+indicator("SPX Control Dashboard", overlay=true, max_lines_count=50, max_labels_count=100, max_boxes_count=10)
+
+grp_orb     = "Opening Range"
+grp_levels  = "Key Levels"
+grp_atr     = "ATR"
+grp_display = "Display"
+grp_strat   = "Strat Signals"
+
+orb_minutes      = input.int(30,    "ORB Duration (minutes)", minval=5, maxval=60, group=grp_orb)
+show_orb         = input.bool(true, "Show ORB Levels",        group=grp_orb)
+show_pdhl        = input.bool(true, "Show PDH / PDL",         group=grp_levels)
+show_weekly      = input.bool(true, "Show Weekly Levels",     group=grp_levels)
+show_monthly     = input.bool(true, "Show Monthly Open",      group=grp_levels)
+show_vwap        = input.bool(true, "Show VWAP",              group=grp_levels)
+atr_len          = input.int(14,    "ATR Length",             group=grp_atr)
+show_atr_targets = input.bool(true, "Show ATR Targets",       group=grp_atr)
+show_dash        = input.bool(true, "Show Dashboard",         group=grp_display)
+show_ftfc        = input.bool(true, "Show FTFC Panel",        group=grp_display)
+show_signals     = input.bool(true, "Show Entry Signals",     group=grp_display)
+show_bg          = input.bool(true, "Color Background",       group=grp_display)
+show_22          = input.bool(true,  "Show 2-2 Reversals",       group=grp_strat)
+show_3bar        = input.bool(true,  "Show 3-Bar Signals",       group=grp_strat)
+strat_mtfc       = input.bool(true,  "Require MTF Alignment",    group=grp_strat)
+strat_vwap       = input.bool(false, "Require VWAP Side Filter", group=grp_strat)
+
+is_new_day   = ta.change(time("D")) != 0
+session_open = timestamp("America/New_York", year, month, dayofmonth, 9, 30, 0)
+orb_end_time = session_open + orb_minutes * 60 * 1000
+in_orb       = time >= session_open and time < orb_end_time
+after_orb    = time >= orb_end_time
+
+var float orb_high   = na
+var float orb_low    = na
+var bool  orb_locked = false
+var label orb_high_lbl = na
+var label orb_low_lbl  = na
+
+if is_new_day
+    orb_high   := na
+    orb_low    := na
+    orb_locked := false
+if in_orb and not orb_locked
+    orb_high := na(orb_high) ? high : math.max(orb_high, high)
+    orb_low  := na(orb_low)  ? low  : math.min(orb_low,  low)
+if after_orb and not orb_locked and not na(orb_high)
+    orb_locked := true
+
+if show_orb and orb_locked and barstate.islast
+    label.delete(orb_high_lbl)
+    label.delete(orb_low_lbl)
+    orb_high_lbl := label.new(bar_index - 2, orb_high, "ORB H  " + str.tostring(math.round(orb_high, 2)),
+                               style=label.style_label_right, color=color.new(color.teal, 0),
+                               textcolor=color.white, size=size.small)
+    orb_low_lbl  := label.new(bar_index - 2, orb_low,  "ORB L  " + str.tostring(math.round(orb_low, 2)),
+                               style=label.style_label_right, color=color.new(color.red, 0),
+                               textcolor=color.white, size=size.small)
+
+pdh          = request.security(syminfo.tickerid, "D", high[1],  lookahead=barmerge.lookahead_on)
+pdl          = request.security(syminfo.tickerid, "D", low[1],   lookahead=barmerge.lookahead_on)
+pdc          = request.security(syminfo.tickerid, "D", close[1], lookahead=barmerge.lookahead_on)
+weekly_high  = request.security(syminfo.tickerid, "W", high[1],  lookahead=barmerge.lookahead_on)
+weekly_low   = request.security(syminfo.tickerid, "W", low[1],   lookahead=barmerge.lookahead_on)
+weekly_close = request.security(syminfo.tickerid, "W", close[1], lookahead=barmerge.lookahead_on)
+monthly_open = request.security(syminfo.tickerid, "M", open,     lookahead=barmerge.lookahead_on)
+daily_atr    = request.security(syminfo.tickerid, "D", ta.atr(atr_len), lookahead=barmerge.lookahead_on)
+day_range    = request.security(syminfo.tickerid, "D", high - low,      lookahead=barmerge.lookahead_off)
+atr_used     = day_range / daily_atr * 100
+call_t1      = pdc + daily_atr * 0.5
+call_t2      = pdc + daily_atr * 1.0
+put_t1       = pdc - daily_atr * 0.5
+put_t2       = pdc - daily_atr * 1.0
+
+vwap_val   = ta.vwap(hlc3)
+above_vwap = close > vwap_val
+
+ema_len = 20
+[c_30, e_30] = request.security(syminfo.tickerid, "30",  [close, ta.ema(close, ema_len)], lookahead=barmerge.lookahead_off)
+[c_1h, e_1h] = request.security(syminfo.tickerid, "60",  [close, ta.ema(close, ema_len)], lookahead=barmerge.lookahead_off)
+[c_4h, e_4h] = request.security(syminfo.tickerid, "240", [close, ta.ema(close, ema_len)], lookahead=barmerge.lookahead_off)
+[c_1d, e_1d] = request.security(syminfo.tickerid, "D",   [close, ta.ema(close, ema_len)], lookahead=barmerge.lookahead_off)
+[c_1w, e_1w] = request.security(syminfo.tickerid, "W",   [close, ta.ema(close, ema_len)], lookahead=barmerge.lookahead_off)
+[c_1m, e_1m] = request.security(syminfo.tickerid, "M",   [close, ta.ema(close, ema_len)], lookahead=barmerge.lookahead_off)
+
+bull_30 = c_30 > e_30
+bull_1h = c_1h > e_1h
+bull_4h = c_4h > e_4h
+bull_1d = c_1d > e_1d
+bull_1w = c_1w > e_1w
+bull_1m = c_1m > e_1m
+bull_count   = (bull_30?1:0)+(bull_1h?1:0)+(bull_4h?1:0)+(bull_1d?1:0)+(bull_1w?1:0)+(bull_1m?1:0)
+overall_bull = bull_count >= 4
+overall_bear = bull_count <= 2
+
+is_2up   = high > high[1] and low >= low[1]
+is_2down = low  < low[1]  and high <= high[1]
+is_3     = high > high[1] and low  <  low[1]
+
+bull_22 = show_22 and is_2down[1] and close[1] < open[1] and is_2up   and close > open and (not strat_mtfc or overall_bull) and (not strat_vwap or above_vwap)
+bear_22 = show_22 and is_2up[1]   and close[1] > open[1] and is_2down and close < open and (not strat_mtfc or overall_bear) and (not strat_vwap or not above_vwap)
+bull_3  = show_3bar and is_3 and close > open and (not strat_mtfc or overall_bull) and (not strat_vwap or above_vwap)
+bear_3  = show_3bar and is_3 and close < open and (not strat_mtfc or overall_bear) and (not strat_vwap or not above_vwap)
+
+rsi_val  = ta.rsi(close, 14)
+atr_plot = ta.atr(atr_len)
+
+call_entry  = show_signals and after_orb and overall_bull and above_vwap and close > orb_high and bull_1d and bull_4h
+put_entry   = show_signals and after_orb and overall_bear and not above_vwap and close < orb_low and not bull_1d and not bull_4h
+var int last_call = 0
+var int last_put  = 0
+call_signal = call_entry and (bar_index - last_call) >= 20
+put_signal  = put_entry  and (bar_index - last_put)  >= 20
+if call_signal
+    last_call := bar_index
+if put_signal
+    last_put  := bar_index
+
+plot(show_orb and orb_locked ? orb_high : na, "ORB High", color=color.new(color.teal,0), linewidth=2, style=plot.style_linebr)
+plot(show_orb and orb_locked ? orb_low  : na, "ORB Low",  color=color.new(color.red, 0), linewidth=2, style=plot.style_linebr)
+plot(show_pdhl ? pdh : na, "PDH", color=color.new(color.orange,10), linewidth=1, style=plot.style_linebr)
+plot(show_pdhl ? pdl : na, "PDL", color=color.new(color.blue,  10), linewidth=1, style=plot.style_linebr)
+plot(show_weekly ? weekly_high  : na, "Prev Week High",  color=color.new(color.purple,30), linewidth=1, style=plot.style_linebr)
+plot(show_weekly ? weekly_low   : na, "Prev Week Low",   color=color.new(color.purple,30), linewidth=1, style=plot.style_linebr)
+plot(show_weekly ? weekly_close : na, "Prev Week Close", color=color.new(color.yellow,30), linewidth=1, style=plot.style_linebr)
+plot(show_monthly ? monthly_open : na, "Monthly Open", color=color.new(color.yellow,0), linewidth=2, style=plot.style_linebr)
+plot(show_vwap ? vwap_val : na, "VWAP", color=color.new(color.yellow,20), linewidth=1)
+plot(show_atr_targets ? call_t2 : na, "Call T2", color=color.new(color.lime,20), linewidth=1, style=plot.style_linebr)
+plot(show_atr_targets ? call_t1 : na, "Call T1", color=color.new(color.lime,50), linewidth=1, style=plot.style_linebr)
+plot(show_atr_targets ? put_t1  : na, "Put T1",  color=color.new(color.red, 50), linewidth=1, style=plot.style_linebr)
+plot(show_atr_targets ? put_t2  : na, "Put T2",  color=color.new(color.red, 20), linewidth=1, style=plot.style_linebr)
+
+bgcolor(in_orb ? color.new(color.orange,92) : na, title="ORB Window")
+bgcolor(show_bg and overall_bull and not in_orb ? color.new(color.green,95) : show_bg and overall_bear and not in_orb ? color.new(color.red,95) : na, title="Bias BG")
+
+if call_signal
+    label.new(bar_index, low, "CALL", style=label.style_label_up, color=color.new(color.green,0), textcolor=color.white, size=size.normal)
+if put_signal
+    label.new(bar_index, high, "PUT", style=label.style_label_down, color=color.new(color.red,0), textcolor=color.white, size=size.normal)
+if bull_22
+    label.new(bar_index, low - atr_plot*0.5, "2-2 ▲", style=label.style_label_up, color=color.new(color.aqua,0), textcolor=color.black, size=size.small)
+    label.new(bar_index, low - atr_plot*1.2, "2D→2U  MTF:"+str.tostring(bull_count)+"/6", style=label.style_label_up, color=color.new(color.aqua,50), textcolor=color.black, size=size.tiny)
+if bear_22
+    label.new(bar_index, high + atr_plot*0.5, "2-2 ▼", style=label.style_label_down, color=color.new(color.fuchsia,0), textcolor=color.white, size=size.small)
+    label.new(bar_index, high + atr_plot*1.2, "2U→2D  MTF:"+str.tostring(bull_count)+"/6", style=label.style_label_down, color=color.new(color.fuchsia,50), textcolor=color.white, size=size.tiny)
+if bull_3
+    label.new(bar_index, low - atr_plot*0.5, "3 ▲", style=label.style_label_up, color=color.new(color.green,20), textcolor=color.white, size=size.small)
+if bear_3
+    label.new(bar_index, high + atr_plot*0.5, "3 ▼", style=label.style_label_down, color=color.new(color.maroon,20), textcolor=color.white, size=size.small)
+
+var table dash = table.new(position.top_right, 2, 11, bgcolor=color.new(color.black,15), border_color=color.new(color.gray,50), border_width=1, frame_color=color.gray, frame_width=1)
+if barstate.islast and show_dash
+    bias_col = overall_bull ? color.lime : overall_bear ? color.red : color.yellow
+    bias_txt = overall_bull ? "▲ BULL" : overall_bear ? "▼ BEAR" : "◆ MIXED"
+    atr_col  = atr_used > 80 ? color.red : atr_used > 50 ? color.yellow : color.lime
+    table.cell(dash,0,0,"SPX CONTROL",text_color=color.white,bgcolor=color.new(color.navy,10),text_size=size.small)
+    table.cell(dash,1,0,bias_txt,text_color=bias_col,bgcolor=color.new(color.navy,10),text_size=size.small)
+    table.cell(dash,0,1,"Day Range",text_color=color.silver,text_size=size.tiny)
+    table.cell(dash,1,1,str.tostring(math.round(day_range,2)),text_color=color.white,text_size=size.tiny)
+    table.cell(dash,0,2,"% of ATR",text_color=color.silver,text_size=size.tiny)
+    table.cell(dash,1,2,str.tostring(math.round(atr_used,1))+"%",text_color=atr_col,text_size=size.tiny)
+    table.cell(dash,0,3,"ATR (14D)",text_color=color.silver,text_size=size.tiny)
+    table.cell(dash,1,3,str.tostring(math.round(daily_atr,2)),text_color=color.white,text_size=size.tiny)
+    table.cell(dash,0,4,"VWAP",text_color=color.silver,text_size=size.tiny)
+    table.cell(dash,1,4,above_vwap?"▲ Above":"▼ Below",text_color=above_vwap?color.lime:color.red,text_size=size.tiny)
+    table.cell(dash,0,5,"ORB High",text_color=color.silver,text_size=size.tiny)
+    table.cell(dash,1,5,na(orb_high)?"Forming...":str.tostring(math.round(orb_high,2)),text_color=color.teal,text_size=size.tiny)
+    table.cell(dash,0,6,"ORB Low",text_color=color.silver,text_size=size.tiny)
+    table.cell(dash,1,6,na(orb_low)?"Forming...":str.tostring(math.round(orb_low,2)),text_color=color.red,text_size=size.tiny)
+    table.cell(dash,0,7,"Bull Score",text_color=color.silver,text_size=size.tiny)
+    table.cell(dash,1,7,str.tostring(bull_count)+" / 6",text_color=bull_count>=4?color.lime:bull_count<=2?color.red:color.yellow,text_size=size.tiny)
+    table.cell(dash,0,8,"▲ Call T2",text_color=color.silver,text_size=size.tiny)
+    table.cell(dash,1,8,str.tostring(math.round(call_t2,2)),text_color=color.lime,text_size=size.tiny)
+    table.cell(dash,0,9,"▲ Call T1",text_color=color.silver,text_size=size.tiny)
+    table.cell(dash,1,9,str.tostring(math.round(call_t1,2)),text_color=color.new(color.lime,30),text_size=size.tiny)
+    table.cell(dash,0,10,"▼ Put T1",text_color=color.silver,text_size=size.tiny)
+    table.cell(dash,1,10,str.tostring(math.round(put_t1,2)),text_color=color.new(color.red,30),text_size=size.tiny)
+
+var table ftfc = table.new(position.bottom_right, 6, 2, bgcolor=color.new(color.black,15), border_color=color.new(color.gray,50), border_width=1, frame_color=color.gray, frame_width=1)
+if barstate.islast and show_ftfc
+    tfs   = array.from("MO","W","D","4H","1H","30")
+    bulls = array.from(bull_1m,bull_1w,bull_1d,bull_4h,bull_1h,bull_30)
+    for i = 0 to 5
+        _b = array.get(bulls,i)
+        table.cell(ftfc,i,0,array.get(tfs,i),text_color=color.gray,text_size=size.tiny,bgcolor=color.new(color.black,20))
+        table.cell(ftfc,i,1,_b?"▲":"▼",text_color=_b?color.lime:color.red,text_size=size.small,bgcolor=color.new(_b?color.green:color.red,70))
+
+alertcondition(call_signal,"SPX CALL Entry",     "SPX CALL — price above ORB High with bullish MTF alignment")
+alertcondition(put_signal, "SPX PUT Entry",      "SPX PUT — price below ORB Low with bearish MTF alignment")
+alertcondition(bull_22,    "SPX 2-2 Reversal ▲","SPX Bullish 2-2 Reversal — 2D→2U bar flip detected")
+alertcondition(bear_22,    "SPX 2-2 Reversal ▼","SPX Bearish 2-2 Reversal — 2U→2D bar flip detected")
+alertcondition(bull_3,     "SPX 3-Bar Bull ▲",  "SPX Outside Bar closing bullish")
+alertcondition(bear_3,     "SPX 3-Bar Bear ▼",  "SPX Outside Bar closing bearish")
